@@ -12,20 +12,34 @@ class GoogleDriveClient {
     this.drive = google.drive({ version: 'v3', auth });
   }
 
-  static async createAuthClient(secretPath, tokenPath) {
-    const secret = JSON.parse(fs.readFileSync(secretPath));
-    const { client_id, client_secret, redirect_uris } = secret.installed || secret.web;
-    const oAuth2 = new google.auth.OAuth2(client_id, client_secret, (redirect_uris || ['http://localhost'])[0]);
-
-    if (fs.existsSync(tokenPath)) {
-      oAuth2.setCredentials(JSON.parse(fs.readFileSync(tokenPath)));
-    } else {
-      throw new Error(
-        'Google token not found. Run `node src/auth/google-auth.js` to authorise.'
-      );
+ static async createAuthClient(secretPath, tokenPath) {
+  // Service account path (preferred when present)
+  const saPath = process.env.GOOGLE_SERVICE_ACCOUNT_PATH || './credentials/service-account.json';
+  if (fs.existsSync(saPath)) {
+    const sa = JSON.parse(fs.readFileSync(saPath, 'utf8'));
+    if (sa.type === 'service_account') {
+      const auth = new google.auth.GoogleAuth({
+        credentials: sa,
+        scopes: ['https://www.googleapis.com/auth/drive'],
+      });
+      return auth.getClient();
     }
-    return oAuth2;
   }
+
+  // Fallback: existing OAuth user flow
+  const secret = JSON.parse(fs.readFileSync(secretPath));
+  const { client_id, client_secret, redirect_uris } = secret.installed || secret.web;
+  const oAuth2 = new google.auth.OAuth2(client_id, client_secret, (redirect_uris || ['http://localhost'])[0]);
+
+  if (fs.existsSync(tokenPath)) {
+    oAuth2.setCredentials(JSON.parse(fs.readFileSync(tokenPath)));
+  } else {
+    throw new Error(
+      'Google token not found. Run `node src/auth/google-auth.js` to authorise.'
+    );
+  }
+  return oAuth2;
+}
 
   async ensureFolder(name, parentId) {
     const res = await this.drive.files.list({
