@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 
 const FOLDER_ID = process.env.GDRIVE_FOLDER_ID;
+const SERVICE_ACCOUNT_PATH = process.env.GOOGLE_SERVICE_ACCOUNT_PATH || 'credentials/service-account.json';
 const CLIENT_SECRET_PATH = process.env.GOOGLE_CLIENT_SECRET_PATH || 'credentials/google-client-secret.json';
 const TOKEN_PATH = process.env.GOOGLE_TOKEN_PATH || 'credentials/google-token.json';
 const RETENTION_DAYS = parseInt(process.env.RETENTION_DAYS || '21', 10);
@@ -22,29 +23,56 @@ function log(msg) {
 }
 
 /** Create the same OAuth2 user client used by the backup workflow. */
-function createAuthClient() {
-  if (!fs.existsSync(CLIENT_SECRET_PATH)) {
-    throw new Error(`Google client secret not found: ${CLIENT_SECRET_PATH}`);
+
+/** Create Google Drive authentication using service account credentials. */
+async function createAuthClient() {
+  // Prefer Google service account authentication
+  if (fs.existsSync(SERVICE_ACCOUNT_PATH)) {
+    const sa = JSON.parse(
+      fs.readFileSync(SERVICE_ACCOUNT_PATH, 'utf8')
+    );
+
+    if (sa.type !== 'service_account') {
+      throw new Error('Invalid Google service account credentials');
+    }
+
+    const auth = new google.auth.GoogleAuth({
+      credentials: sa,
+      scopes: ['https://www.googleapis.com/auth/drive'],
+    });
+
+    log('Using Google service account authentication');
+    return await auth.getClient();
   }
+
+  // Fallback to existing OAuth credentials
+  if (!fs.existsSync(CLIENT_SECRET_PATH)) {
+    throw new Error(`Google service account and OAuth credentials not found`);
+  }
+
   if (!fs.existsSync(TOKEN_PATH)) {
     throw new Error(`Google OAuth token not found: ${TOKEN_PATH}`);
   }
 
   const secret = JSON.parse(fs.readFileSync(CLIENT_SECRET_PATH, 'utf8'));
   const credentials = secret.installed || secret.web;
+
   if (!credentials || !credentials.client_id || !credentials.client_secret) {
-    throw new Error('Google client secret must contain an installed or web OAuth client');
+    throw new Error('Invalid Google OAuth client credentials');
   }
 
   const redirectUri = (credentials.redirect_uris || ['http://localhost'])[0];
+
   const auth = new google.auth.OAuth2(
     credentials.client_id,
     credentials.client_secret,
     redirectUri
   );
+
   auth.setCredentials(JSON.parse(fs.readFileSync(TOKEN_PATH, 'utf8')));
   return auth;
 }
+
 
 /**
  * Pure retention planner — decides which sessions to delete without touching
@@ -127,7 +155,7 @@ async function main() {
   if (!FOLDER_ID) { log('ERROR: GDRIVE_FOLDER_ID not set'); process.exit(1); }
   if (RETENTION_DAYS === 0) { log('Retention disabled (0 days), skipping cleanup'); return; }
 
-  const auth = createAuthClient();
+  const auth = await createAuthClient();
 
   const drive = google.drive({ version: 'v3', auth });
   const cutoff = new Date(Date.now() - RETENTION_DAYS * 24 * 60 * 60 * 1000);
